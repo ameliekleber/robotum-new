@@ -1,6 +1,8 @@
 import { supabase } from "@lib/supabaseClient";
 import { logger } from "@utils/logger";
+import { FULL_ACCESS_PROJECT_CATEGORIES } from "@config/memberAccess";
 import { ENUM_TYPES, fetchEnumOptions } from "./enumsApi";
+import { getSessionEmail } from "./authApi";
 
 // The team grid shows a curated subset of the public.membership_type enum -
 // see ENUM_ALLOWLIST in enumsApi.js to change which values appear.
@@ -231,14 +233,77 @@ async function fetchAdminMembersRows() {
 }
 
 /**
+ * Narrow the registry to what the signed-in admin may see
+ * (rules: src/config/memberAccess.js).
+ * - full: everything, unchanged.
+ * - team: only the viewer's own projects, the people on them and people
+ *   without any team. Assignments to other projects are dropped so the
+ *   editor can't show or touch them; contact details are dropped too since
+ *   the Directory tab is hidden.
+ */
+function scopeRegistryForViewer(registry, viewerEmail) {
+  const email = (viewerEmail ?? "").trim().toLowerCase();
+  const viewer = email
+    ? registry.members.find(
+        (m) =>
+          m.status !== MEMBER_STATUS_DELETED &&
+          [m.robotumEmail, m.personalEmail].some(
+            (e) => e && e.trim().toLowerCase() === email,
+          ),
+      )
+    : null;
+
+  const categoryById = new Map(registry.projects.map((p) => [p.id, p.category]));
+  const ownProjectIds = new Set(viewer?.projects.map((p) => p.projectId) ?? []);
+  const hasFullAccess = [...ownProjectIds].some((id) =>
+    FULL_ACCESS_PROJECT_CATEGORIES.includes(categoryById.get(id)),
+  );
+
+  const access = {
+    scope: hasFullAccess ? "full" : "team",
+    viewerMemberId: viewer?.id ?? null,
+    viewerName: viewer?.fullName ?? "",
+  };
+  if (hasFullAccess) return { ...registry, access };
+
+  const members = registry.members
+    .filter(
+      (m) =>
+        m.projects.length === 0 ||
+        m.projects.some((p) => ownProjectIds.has(p.projectId)),
+    )
+    .map((m) => ({
+      ...m,
+      personalEmail: "",
+      robotumEmail: "",
+      phone: "",
+      projects: m.projects.filter((p) => ownProjectIds.has(p.projectId)),
+    }));
+
+  return {
+    ...registry,
+    members,
+    projects: registry.projects.filter((p) => ownProjectIds.has(p.id)),
+    access,
+  };
+}
+
+/**
  * Admin: every member with their club memberships and project assignments,
- * plus the projects/departments needed for the assignment dropdowns.
+ * plus the projects/departments needed for the assignment dropdowns, scoped
+ * to what the signed-in admin may see (`access.scope` is "full" | "team").
  * One round of parallel queries - the club roster is small enough that the
  * admin tabs filter/count client-side.
  */
 export async function adminFetchMembersRegistry() {
-  const [membersRes, membershipsRes, assignmentsRes, projectsRes, deptsRes] =
-    await Promise.all([
+  const [
+    membersRes,
+    membershipsRes,
+    assignmentsRes,
+    projectsRes,
+    deptsRes,
+    viewerEmail,
+  ] = await Promise.all([
       fetchAdminMembersRows(),
       supabase.from("member_memberships").select("member_id, membership_type"),
       supabase
@@ -252,6 +317,7 @@ export async function adminFetchMembersRegistry() {
         .from("departments")
         .select("slug, name")
         .order("name", { ascending: true }),
+      getSessionEmail(),
     ]);
 
   for (const res of [
@@ -334,7 +400,7 @@ export async function adminFetchMembersRegistry() {
     ),
   }));
 
-  return { members, projects, departments };
+  return scopeRegistryForViewer({ members, projects, departments }, viewerEmail);
 }
 
 // "" -> null so optional text columns stay NULL instead of empty strings.

@@ -1,6 +1,7 @@
 // src/data/eventsApi.js
 import { supabase } from "@lib/supabaseClient";
 import { logger } from "@utils/logger";
+import { eventImg } from "@assets";
 import { pageRange } from "./pagination";
 import {
   deletePublicImageByUrl,
@@ -44,8 +45,15 @@ const EVENT_FIELDS = `
   registration_url,
   start_at,
   end_at,
-  format
+  format,
+  luma_event_id
 `;
+
+// Events synced from Luma may have no cover (og:image lookup failed).
+function withCoverFallback(event) {
+  if (!event) return event;
+  return { ...event, cover_url: event.cover_url || eventImg };
+}
 
 // ---------- PUBLIC HELPERS ----------
 
@@ -61,7 +69,7 @@ export async function fetchEvents() {
     throw error;
   }
 
-  return data ?? [];
+  return (data ?? []).map(withCoverFallback);
 }
 // ✅ used on homepage
 export async function fetchEventsForHomepage() {
@@ -79,7 +87,7 @@ export async function fetchEventsForHomepage() {
     throw error;
   }
 
-  return data ?? [];
+  return (data ?? []).map(withCoverFallback);
 }
 
 // Single event by slug (for EventDetail page)
@@ -95,7 +103,7 @@ export async function fetchEventBySlug(slug) {
     throw error;
   }
 
-  return data; // can be null
+  return withCoverFallback(data); // can be null
 }
 
 // ---------- ADMIN HELPERS ----------
@@ -223,6 +231,31 @@ export async function adminUpsertEvent(event) {
       throw error;
     }
   }
+}
+
+// Admin: pull the Luma calendar into the events table right now (the same
+// Edge Function also runs every 30 min via pg_cron - migration 0012).
+export async function adminSyncLumaEvents() {
+  const { data, error } = await supabase.functions.invoke("luma-sync", {
+    method: "POST",
+  });
+
+  if (error) {
+    logger.error("Error syncing Luma events:", error);
+    throw new Error(
+      "Luma sync failed. Is the luma-sync Edge Function deployed?",
+    );
+  }
+  if (data && data.ok === false && data.error) {
+    throw new Error(`Luma sync failed: ${data.error}`);
+  }
+
+  return {
+    inserted: data?.inserted?.length ?? 0,
+    updated: data?.updated?.length ?? 0,
+    deleted: data?.deleted?.length ?? 0,
+    errors: data?.errors ?? [],
+  };
 }
 
 // Admin: delete event

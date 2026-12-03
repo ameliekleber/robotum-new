@@ -7,6 +7,7 @@ import {
   adminFetchEventsPage,
   adminUpsertEvent,
   adminDeleteEvent,
+  adminSyncLumaEvents,
   ENUM_TYPES,
   toLocalInputValue,
 } from "@data";
@@ -53,6 +54,7 @@ export default function AdminEvents() {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [pagination, setPagination] = useState({
@@ -241,7 +243,33 @@ export default function AdminEvents() {
     }
   };
 
+  const handleLumaSync = async () => {
+    setSyncing(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+
+    try {
+      const { inserted, updated, deleted, errors } = await adminSyncLumaEvents();
+      await loadEvents({
+        page: pagination.currentPage,
+        pageSize: pagination.pageSize,
+      });
+      setSuccessMsg(
+        `Luma sync done: ${inserted} new, ${updated} updated, ${deleted} removed.`,
+      );
+      if (errors.length) {
+        setErrorMsg(`Some events could not be synced: ${errors.join("; ")}`);
+      }
+    } catch (err) {
+      logger.error("Error syncing Luma events:", err);
+      setErrorMsg(err.message || "Luma sync failed.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const isEditing = Boolean(editing);
+  const isLumaEvent = Boolean(editing?.luma_event_id);
 
   return (
     <AdminLayout
@@ -259,6 +287,24 @@ export default function AdminEvents() {
             buttonLabel="+ New event"
             onButtonClick={resetForm}
           />
+
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 card-inset px-4 py-3">
+            <p className="text-xs text-white/60">
+              Events from our Luma calendar are imported automatically every 30
+              minutes.
+            </p>
+            {canWrite && (
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={handleLumaSync}
+                disabled={syncing}
+                className="shrink-0"
+              >
+                {syncing ? "Syncing…" : "Sync from Luma now"}
+              </Button>
+            )}
+          </div>
 
           {loading ? (
             <p className="text-sm text-white/60">Loading events…</p>
@@ -283,6 +329,11 @@ export default function AdminEvents() {
                         {ev.is_featured && (
                           <span className="inline-flex items-center rounded-full bg-yellow-500/20 text-yellow-200 border border-yellow-500/40 px-2 py-0.5 text-[10px] uppercase tracking-wide">
                             Featured
+                          </span>
+                        )}
+                        {ev.luma_event_id && (
+                          <span className="inline-flex items-center rounded-full bg-accent/15 text-accent border border-accent/40 px-2 py-0.5 text-[10px] uppercase tracking-wide">
+                            Luma
                           </span>
                         )}
                         {isPast && (
@@ -364,6 +415,14 @@ export default function AdminEvents() {
           }
         >
           <form className="space-y-4" onSubmit={handleSave}>
+            {isLumaEvent && (
+              <p className="card-inset px-4 py-3 text-xs text-white/70 leading-relaxed">
+                Imported from Luma. Title, description, dates, registration
+                link and address are overwritten on every sync, so change those
+                on Luma. Slug, category, format, featured, summary and cover
+                stay as you set them here.
+              </p>
+            )}
             {/* Title + slug */}
             <div className="space-y-1">
               <label className="text-xs text-white/70" htmlFor="ev-title">
